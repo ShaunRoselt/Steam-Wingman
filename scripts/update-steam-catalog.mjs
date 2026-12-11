@@ -1,8 +1,9 @@
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, unlink, writeFile } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 
-const appsFile = new URL('../catalog/apps.json', import.meta.url)
-const metadataFile = new URL('../catalog/metadata.json', import.meta.url)
+const catalog = new URL('../catalog/', import.meta.url)
+const catalogs = ['games', 'software']
+const metadataFile = new URL('metadata.json', catalog)
 const endpoint = 'https://api.steampowered.com/IStoreService/GetAppList/v1/'
 
 async function readJson(file) {
@@ -18,11 +19,11 @@ function isAppId(value) {
   return Number.isSafeInteger(value) && value > 0 && value <= 0xffffffff
 }
 
-async function fetchPage(apiKey, since, cursor) {
+async function fetchPage(apiKey, category, since, cursor) {
   const params = new URLSearchParams({
     input_json: JSON.stringify({
-      include_games: true,
-      include_software: true,
+      include_games: category === 'games',
+      include_software: category === 'software',
       include_dlc: false,
       include_videos: false,
       include_hardware: false,
@@ -49,25 +50,21 @@ async function fetchPage(apiKey, since, cursor) {
   }
 }
 
-async function updateCatalog() {
-  const apiKey = process.env.STEAM_API_KEY
-  if (!apiKey) throw new Error('Set the STEAM_API_KEY Actions secret before running this workflow.')
-
-  const existing = await readJson(appsFile) ?? []
-  const metadata = await readJson(metadataFile)
+async function collectApps(apiKey, category, lastFetchTimestamp) {
+  const file = new URL(`${category}.json`, catalog)
+  const existing = await readJson(file) ?? []
   if (!Array.isArray(existing) || !existing.every(isAppId)) {
-    throw new Error('The existing catalog contains invalid App IDs.')
+    throw new Error(`The existing ${category} catalog contains invalid App IDs.`)
   }
 
-  // Keep an overlap so updates during pagination are picked up on the next run.
-  const startedAt = new Date()
-  const since = existing.length ? metadata?.lastFetchTimestamp ?? 0 : 0
+  // A new category must fetch its full catalog before using an incremental checkpoint.
+  const since = existing.length ? lastFetchTimestamp : 0
   const ids = new Set(existing)
   let cursor = 0
   let appsReceived = 0
 
   while (true) {
-    const page = await fetchPage(apiKey, since, cursor)
+    const page = await fetchPage(apiKey, category, since, cursor)
     if (!page || !Array.isArray(page.apps) || !page.apps.every(app => isAppId(app?.appid))) {
       throw new Error('Steam returned an invalid app list.')
     }
@@ -82,23 +79,54 @@ async function updateCatalog() {
     await delay(1000)
   }
 
-  if (ids.size === 0) throw new Error('Steam returned an empty initial catalog.')
+  if (ids.size === 0) throw new Error(`Steam returned an empty initial ${category} catalog.`)
 
-  const appsAdded = ids.size - existing.length
-  if (appsAdded === 0 && appsReceived === 0) {
+  return {
+    file,
+    apps: [...ids].sort((a, b) => a - b),
+    appsReceived,
+    appsAdded: ids.size - existing.length,
+  }
+}
+
+async function updateCatalog() {
+  const apiKey = process.env.STEAM_API_KEY
+  if (!apiKey) throw new Error('Set the STEAM_API_KEY Actions secret before running this workflow.')
+
+  // Keep an overlap so updates during pagination are picked up on the next run.
+  const startedAt = new Date()
+  const metadata = await readJson(metadataFile)
+  const since = metadata?.lastFetchTimestamp ?? 0
+  const entries = []
+  for (const category of catalogs) {
+    entries.push(await collectApps(apiKey, category, since))
+  }
+
+  const [games, software] = entries
+  if (entries.every(entry => entry.appsReceived === 0)) {
     console.log('Steam returned no catalog changes.')
     return
   }
 
-  const apps = [...ids].sort((a, b) => a - b)
-  await writeFile(appsFile, JSON.stringify(apps, null, 2) + '\n')
+  for (const { file, apps } of entries) {
+    await writeFile(file, JSON.stringify(apps, null, 2) + '\n')
+  }
   await writeFile(metadataFile, JSON.stringify({
     lastFetchTimestamp: Math.floor(startedAt.getTime() / 1000) - 1,
     lastUpdateDate: new Date().toISOString(),
-    totalApps: apps.length,
-    lastRunStats: { appsReceived, appsAdded },
+    totalGames: games.apps.length,
+    totalSoftware: software.apps.length,
+    lastRunStats: {
+      games: { appsReceived: games.appsReceived, appsAdded: games.appsAdded },
+      software: { appsReceived: software.appsReceived, appsAdded: software.appsAdded },
+    },
   }, null, 2) + '\n')
-  console.log(`Catalog contains ${apps.length} App IDs (${appsAdded} added).`)
+
+  // Remove the legacy combined snapshot only after both replacements were generated.
+  await unlink(new URL('apps.json', catalog)).catch(error => {
+    if (error.code !== 'ENOENT') throw error
+  })
+  console.log(`Catalog contains ${games.apps.length} games and ${software.apps.length} software apps.`)
 }
 
 try {
