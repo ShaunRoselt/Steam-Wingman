@@ -1,16 +1,16 @@
 {
-  "lastFetchTimestamp": 1797470006,
-  "lastUpdateDate": "2026-12-17T01:13:28.595Z",
-  "totalGames": 208262,
-  "totalSoftware": 3116,
+  "lastFetchTimestamp": 1797494124,
+  "lastUpdateDate": "2026-12-17T07:55:25.639Z",
+  "totalGames": 208379,
+  "totalSoftware": 3117,
   "lastRunStats": {
     "games": {
-      "appsReceived": 1198,
-      "appsAdded": 171
+      "appsReceived": 983,
+      "appsAdded": 117
     },
     "software": {
-      "appsReceived": 27,
-      "appsAdded": 6
+      "appsReceived": 20,
+      "appsAdded": 1
     }
   }
 }
